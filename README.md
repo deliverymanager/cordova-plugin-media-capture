@@ -352,13 +352,21 @@ capturing a video clip, the `CaptureErrorCB` callback executes with a
 
 - __limit__: The maximum number of video clips the device's user can capture in a single capture operation.  The value must be greater than or equal to 1 (defaults to 1).
 
-- __duration__: The maximum duration of a video clip, in seconds.
+- __duration__: The maximum duration of a video clip, in seconds.  When set to a value greater than 0 the recording is limited to that many seconds (time limit) and a round overlay progress bar is shown around the record button for the duration of the capture.
 
 ### Example
 
     // limit capture operation to 3 video clips
     var options = { limit: 3 };
 
+    navigator.device.capture.captureVideo(captureSuccess, captureError, options);
+
+### Round overlay progress bar (time limit)
+
+When `duration` is greater than 0, a full-screen round overlay progress bar is shown while the video is being recorded. The SVG circle animates from 0% to 100% over the configured duration and the remaining time is shown in the centre. The overlay is removed automatically when the capture completes, errors, or the time limit elapses.
+
+    // capture a single video of at most 10 seconds with a round progress bar overlay
+    var options = { limit: 1, duration: 10 };
     navigator.device.capture.captureVideo(captureSuccess, captureError, options);
 
 ### iOS Quirks
@@ -369,6 +377,8 @@ capturing a video clip, the `CaptureErrorCB` callback executes with a
 
 - Android supports an additional __quality__ property, to allow capturing video at different qualities.  A value of `1` ( the default ) means high quality and value of `0` means low quality, suitable for MMS messages.
   See [here](http://developer.android.com/reference/android/provider/MediaStore.html#EXTRA_VIDEO_QUALITY) for more details.
+
+- The __duration__ time limit is passed to the system video capture intent as `EXTRA_VIDEO_DURATION_LIMIT`.
 
 ### Example ( Android w/ quality )
 

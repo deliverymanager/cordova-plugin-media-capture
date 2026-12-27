@@ -77,6 +77,44 @@ exports.defineAutoTests = function () {
             });
         });
 
+        describe('Round overlay progress bar (time limit)', function () {
+            var OVERLAY_ID = 'cordova-media-capture-progress-overlay';
+
+            function removeOverlay () {
+                var overlay = document.getElementById(OVERLAY_ID);
+                if (overlay && overlay.parentNode) {
+                    overlay.parentNode.removeChild(overlay);
+                }
+            }
+
+            afterEach(function () {
+                removeOverlay();
+            });
+
+            it('capture.spec.13 round progress overlay is shown when captureVideo is called with duration', function () {
+                navigator.device.capture.captureVideo(
+                    function () {},
+                    function () {},
+                    { limit: 1, duration: 5 }
+                );
+                // The overlay is created synchronously before exec returns.
+                var overlay = document.getElementById(OVERLAY_ID);
+                expect(overlay).not.toBeNull();
+                expect(overlay.querySelector('.progress')).not.toBeNull();
+                expect(overlay.querySelector('.time')).not.toBeNull();
+            });
+
+            it('capture.spec.14 round progress overlay is not shown when captureVideo is called without duration', function () {
+                navigator.device.capture.captureVideo(
+                    function () {},
+                    function () {},
+                    { limit: 1 }
+                );
+                var overlay = document.getElementById(OVERLAY_ID);
+                expect(overlay).toBeNull();
+            });
+        });
+
         describe('CaptureError interface', function () {
             it('capture.spec.9 CaptureError constants should be defined', function () {
                 expect(CaptureError.CAPTURE_INTERNAL_ERR).toBe(0);
