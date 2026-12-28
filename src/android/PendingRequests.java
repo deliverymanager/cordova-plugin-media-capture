@@ -161,6 +161,7 @@ public class PendingRequests {
         private static final String LIMIT_KEY = "limit";
         private static final String DURATION_KEY = "duration";
         private static final String QUALITY_KEY = "quality";
+        private static final String PROGRESS_RING_KEY = "progressRing";
         private static final String RESULTS_KEY = "results";
 
         // Unique int used to identify this request in any Android Permission or Activity callbacks
@@ -177,6 +178,7 @@ public class PendingRequests {
 
         // Quality level for video capture 0 low, 1 high (CAPTURE_VIDEO only)
         public int quality = 1;
+        public boolean progressRing;
 
         // The array of results to be returned to the javascript callback on success
         public JSONArray results = new JSONArray();
@@ -192,6 +194,7 @@ public class PendingRequests {
                 this.limit = options.optLong("limit", 1);
                 this.duration = options.optInt("duration", 0);
                 this.quality = options.optInt("quality", 1);
+                this.progressRing = Boolean.TRUE.equals(options.opt(PROGRESS_RING_KEY));
             }
 
             this.requestCode = incrementCurrentReqId();
@@ -204,6 +207,7 @@ public class PendingRequests {
             this.limit = bundle.getLong(LIMIT_KEY);
             this.duration = bundle.getInt(DURATION_KEY);
             this.quality = bundle.getInt(QUALITY_KEY);
+            this.progressRing = bundle.getBoolean(PROGRESS_RING_KEY);
 
             try {
                 this.results = new JSONArray(bundle.getString(RESULTS_KEY));
@@ -220,6 +224,7 @@ public class PendingRequests {
             bundle.putLong(LIMIT_KEY, this.limit);
             bundle.putInt(DURATION_KEY, this.duration);
             bundle.putInt(QUALITY_KEY, this.quality);
+            bundle.putBoolean(PROGRESS_RING_KEY, this.progressRing);
             bundle.putString(RESULTS_KEY, this.results.toString());
 
             return bundle;

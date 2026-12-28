@@ -155,6 +155,8 @@ interface VideoOptions {
     limit?: number;
     /** The maximum duration of a video clip, in seconds. */
     duration?: number;
+    /** Android and iOS only. Requires one clip and a positive whole-second duration. */
+    progressRing?: boolean;
 }
 
 /** Encapsulates a set of media capture parameters that a device supports. */

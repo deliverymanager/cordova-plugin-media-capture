@@ -74,6 +74,51 @@
 
 @end
 
+// Keep the ring and the shutter in the same view so they move together.
+@interface CDVVideoProgressButton : UIButton
+@property (nonatomic) CGFloat progress;
+@end
+
+@implementation CDVVideoProgressButton
+
+- (NSString*)accessibilityValue
+{
+    return self.selected ? [NSNumberFormatter localizedStringFromNumber:@(self.progress) numberStyle:NSNumberFormatterPercentStyle] : nil;
+}
+
+- (void)drawRect:(CGRect)rect
+{
+    CGPoint center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat radius = CGRectGetWidth(self.bounds) / 2;
+    [[[UIColor blackColor] colorWithAlphaComponent:0.5] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+
+    [[UIColor whiteColor] setStroke];
+    UIBezierPath* track = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 4, 4)];
+    track.lineWidth = 5;
+    [track stroke];
+
+    [[UIColor redColor] setFill];
+    if (self.selected) {
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 25, 25) cornerRadius:4] fill];
+        [[UIColor redColor] setStroke];
+        UIBezierPath* arc = [UIBezierPath bezierPathWithArcCenter:center radius:radius - 4
+                                                       startAngle:-M_PI_2 endAngle:-M_PI_2 + 2 * M_PI * self.progress clockwise:YES];
+        arc.lineWidth = track.lineWidth;
+        [arc stroke];
+    } else {
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 11, 11)] fill];
+    }
+}
+
+@end
+
+@interface CDVCapture ()
+@property (nonatomic, strong) CDVVideoProgressButton* videoButton;
+@property (nonatomic, strong) NSTimer* videoTimer;
+@property (nonatomic) NSTimeInterval videoStart;
+@end
+
 @implementation CDVCapture
 @synthesize inUse;
 
@@ -122,6 +167,11 @@
 - (void)captureImage:(CDVInvokedUrlCommand*)command
 {
     NSString* callbackId = command.callbackId;
+    if (self.videoButton) {
+        CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:CAPTURE_APPLICATION_BUSY];
+        [self.commandDelegate sendPluginResult:result callbackId:callbackId];
+        return;
+    }
     NSDictionary* options = [command argumentAtIndex:0];
 
     if ([options isKindOfClass:[NSNull class]]) {
@@ -223,6 +273,30 @@
     // options could contain limit, duration and mode
     // taking more than one video (limit) is only supported if provide own controls via cameraOverlayView property
     NSNumber* duration = [options objectForKey:@"duration"];
+    NSNumber* limit = [options objectForKey:@"limit"];
+    BOOL progressRing = [options objectForKey:@"progressRing"] == (__bridge id)kCFBooleanTrue;
+    if (progressRing && (![duration isKindOfClass:[NSNumber class]] || !isfinite(duration.doubleValue) ||
+                         duration.doubleValue < 1 || duration.doubleValue > 2147483 ||
+                         floor(duration.doubleValue) != duration.doubleValue || (limit && ![limit isEqual:@1]))) {
+        CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:CAPTURE_INVALID_ARGUMENT];
+        [self.commandDelegate sendPluginResult:result callbackId:callbackId];
+        return;
+    }
+    if (self.videoButton || (progressRing && (self.inUse || pickerController || self.viewController.presentedViewController))) {
+        CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:CAPTURE_APPLICATION_BUSY];
+        [self.commandDelegate sendPluginResult:result callbackId:callbackId];
+        return;
+    }
+    // iOS terminates apps which request access without these usage descriptions.
+    if (@available(iOS 10.0, *)) {
+        NSBundle* bundle = [NSBundle mainBundle];
+        if (progressRing && (![[bundle objectForInfoDictionaryKey:@"NSCameraUsageDescription"] length] ||
+                             ![[bundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"] length])) {
+            CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:CAPTURE_PERMISSION_DENIED];
+            [self.commandDelegate sendPluginResult:result callbackId:callbackId];
+            return;
+        }
+    }
     NSString* mediaType = nil;
 
     if ([UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) {
@@ -241,14 +315,16 @@
             }
         }
     }
-    if (!mediaType) {
+    if (!mediaType || (progressRing && ![mediaType isEqualToString:(NSString*)kUTTypeMovie])) {
         // don't have video camera return error
         NSLog(@"Capture.captureVideo: video mode not available.");
         CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:CAPTURE_NOT_SUPPORTED];
         [self.commandDelegate sendPluginResult:result callbackId:callbackId];
         pickerController = nil;
     } else {
-        [self showAlertIfAccessProhibited];
+        if (!progressRing) {
+            [self showAlertIfAccessProhibited];
+        }
 
         pickerController.delegate = self;
         pickerController.sourceType = UIImagePickerControllerSourceTypeCamera;
@@ -272,9 +348,171 @@
         }
         // CDVImagePicker specific property
         pickerController.callbackId = callbackId;
+        if (progressRing) {
+            self.inUse = YES;
+            self.videoButton = [[CDVVideoProgressButton alloc] initWithFrame:CGRectMake(0, 0, 80, 80)];
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(videoInterrupted:)
+                                                         name:UIApplicationWillResignActiveNotification object:nil];
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(videoInterrupted:)
+                                                         name:UIApplicationDidEnterBackgroundNotification object:nil];
+            [self presentProgressCamera];
+            return;
+        }
         pickerController.modalPresentationStyle = UIModalPresentationCurrentContext;
         [self.viewController presentViewController:pickerController animated:YES completion:nil];
     }
+}
+
+- (void)presentProgressCamera
+{
+    // Resolve first-use prompts while idle. Recording always needs a separate tap.
+    CDVImagePicker* picker = pickerController;
+    for (NSString* type in @[AVMediaTypeVideo, AVMediaTypeAudio]) {
+        AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:type];
+        if (status == AVAuthorizationStatusNotDetermined) {
+            [AVCaptureDevice requestAccessForMediaType:type completionHandler:^(BOOL granted) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (picker != self->pickerController) return;
+                    if (granted) {
+                        [self presentProgressCamera];
+                    } else {
+                        [self cancelProgressCamera:CAPTURE_PERMISSION_DENIED];
+                    }
+                });
+            }];
+            return;
+        }
+        if (status != AVAuthorizationStatusAuthorized) {
+            [self cancelProgressCamera:CAPTURE_PERMISSION_DENIED];
+            return;
+        }
+    }
+
+    picker.modalPresentationStyle = UIModalPresentationFullScreen;
+    picker.showsCameraControls = NO;
+    UIView* overlay = [[UIView alloc] initWithFrame:picker.view.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.videoButton.opaque = NO;
+    self.videoButton.accessibilityLabel = NSLocalizedString(@"Record video", nil);
+    self.videoButton.accessibilityTraits |= UIAccessibilityTraitStartsMediaSession;
+    self.videoButton.center = CGPointMake(CGRectGetMidX(overlay.bounds), CGRectGetMaxY(overlay.bounds) - 88);
+    self.videoButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    [self.videoButton addTarget:self action:@selector(toggleVideo:) forControlEvents:UIControlEventTouchUpInside];
+    [overlay addSubview:self.videoButton];
+
+    UIButton* cancel = [UIButton buttonWithType:UIButtonTypeCustom];
+    cancel.frame = CGRectMake(0, 0, 48, 48);
+    cancel.center = CGPointMake(64, self.videoButton.center.y);
+    cancel.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+    cancel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.6];
+    cancel.layer.cornerRadius = 24;
+    cancel.titleLabel.font = [UIFont systemFontOfSize:32];
+    [cancel setTitle:@"×" forState:UIControlStateNormal];
+    cancel.accessibilityLabel = NSLocalizedString(@"Cancel", nil);
+    [cancel addTarget:self action:@selector(cancelVideo:) forControlEvents:UIControlEventTouchUpInside];
+    [overlay addSubview:cancel];
+    picker.cameraOverlayView = overlay;
+    [self.viewController presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)toggleVideo:(CDVVideoProgressButton*)sender
+{
+    if (sender != self.videoButton || !sender.enabled) return;
+    if (self.videoTimer) {
+        [self stopProgressVideo];
+        return;
+    }
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    if (![pickerController startVideoCapture]) {
+        [self cancelProgressCamera:CAPTURE_INTERNAL_ERR];
+        return;
+    }
+
+    self.videoStart = [NSProcessInfo processInfo].systemUptime;
+    sender.selected = YES;
+    sender.accessibilityLabel = NSLocalizedString(@"Stop recording", nil);
+    self.videoTimer = [NSTimer timerWithTimeInterval:1.0 / 30 target:self selector:@selector(updateVideoProgress:) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.videoTimer forMode:NSRunLoopCommonModes];
+    [self updateVideoProgress:self.videoTimer];
+}
+
+- (void)updateVideoProgress:(NSTimer*)timer
+{
+    if (timer != self.videoTimer) return;
+    NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - self.videoStart;
+    self.videoButton.progress = MIN(elapsed / pickerController.videoMaximumDuration, 1.0);
+    [self.videoButton setNeedsDisplay];
+    if (self.videoButton.progress >= 1) {
+        [self stopProgressVideo];
+    }
+}
+
+- (void)stopProgressVideo
+{
+    [self.videoTimer invalidate];
+    self.videoTimer = nil;
+    self.videoButton.enabled = NO;
+    [pickerController stopVideoCapture];
+    // The picker delegate receives the finalized file, including on a timed stop.
+}
+
+- (void)clearProgressCamera
+{
+    [self.videoTimer invalidate];
+    self.videoTimer = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationWillResignActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidEnterBackgroundNotification object:nil];
+    pickerController.delegate = nil;
+    if (pickerController.isViewLoaded) pickerController.cameraOverlayView = nil;
+    self.videoButton = nil;
+    self.inUse = NO;
+}
+
+- (void)cancelProgressCamera:(CDVCaptureError)code
+{
+    if (!self.videoButton) return;
+    CDVImagePicker* picker = pickerController;
+    BOOL recording = self.videoTimer != nil;
+    [self clearProgressCamera];
+    pickerController = nil;
+    if (recording) [picker stopVideoCapture];
+    [picker dismissViewControllerAnimated:NO completion:nil];
+    if (picker.callbackId) {
+        CDVPluginResult* result = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageToErrorObject:(int)code];
+        [self.commandDelegate sendPluginResult:result callbackId:picker.callbackId];
+    }
+}
+
+- (void)cancelVideo:(UIButton*)sender
+{
+    [self cancelProgressCamera:CAPTURE_NO_MEDIA_FILES];
+}
+
+- (void)videoInterrupted:(NSNotification*)notification
+{
+    if (self.videoTimer || [notification.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
+        [self cancelProgressCamera:CAPTURE_NO_MEDIA_FILES];
+    }
+}
+
+- (void)discardProgressCamera
+{
+    if (self.videoButton) {
+        pickerController.callbackId = nil;
+        [self cancelProgressCamera:CAPTURE_NO_MEDIA_FILES];
+    }
+}
+
+- (void)onReset
+{
+    [self discardProgressCamera];
+    [super onReset];
+}
+
+- (void)dispose
+{
+    [self discardProgressCamera];
+    [super dispose];
 }
 
 - (CDVPluginResult*)processVideo:(NSString*)moviePath forCallbackId:(NSString*)callbackId
@@ -537,6 +775,8 @@
  */
 - (void)imagePickerController:(UIImagePickerController*)picker didFinishPickingMediaWithInfo:(NSDictionary*)info
 {
+    if (picker != pickerController) return;
+    if (self.videoButton) [self clearProgressCamera];
     CDVImagePicker* cameraPicker = (CDVImagePicker*)picker;
     NSString* callbackId = cameraPicker.callbackId;
 
@@ -574,6 +814,11 @@
 
 - (void)imagePickerControllerDidCancel:(UIImagePickerController*)picker
 {
+    if (picker != pickerController) return;
+    if (self.videoButton) {
+        [self cancelProgressCamera:CAPTURE_NO_MEDIA_FILES];
+        return;
+    }
     CDVImagePicker* cameraPicker = (CDVImagePicker*)picker;
     NSString* callbackId = cameraPicker.callbackId;
 

@@ -73,7 +73,7 @@ public class Capture extends CordovaPlugin {
 
     private static final int CAPTURE_INTERNAL_ERR = 0;
 //    private static final int CAPTURE_APPLICATION_BUSY = 1;
-//    private static final int CAPTURE_INVALID_ARGUMENT = 2;
+    private static final int CAPTURE_INVALID_ARGUMENT = 2;
     private static final int CAPTURE_NO_MEDIA_FILES = 3;
     private static final int CAPTURE_PERMISSION_DENIED = 4;
     private static final int CAPTURE_NOT_SUPPORTED = 20;
@@ -137,6 +137,18 @@ public class Capture extends CordovaPlugin {
             this.captureImage(pendingRequests.createRequest(CAPTURE_IMAGE, options, callbackContext));
         }
         else if (action.equals("captureVideo")) {
+            if (options != null && Boolean.TRUE.equals(options.opt("progressRing"))) {
+                // Validate before JSONObject can truncate fractions or overflow an int.
+                Object limit = options.opt("limit");
+                Object duration = options.opt("duration");
+                double seconds = duration instanceof Number ? ((Number) duration).doubleValue() : 0;
+                if ((limit != null && (!(limit instanceof Number) || ((Number) limit).doubleValue() != 1))
+                        || seconds < 1 || seconds > Integer.MAX_VALUE / 1000 || seconds != (int) seconds) {
+                    callbackContext.error(createErrorObject(CAPTURE_INVALID_ARGUMENT,
+                            "progressRing requires limit 1 and a positive whole duration in seconds."));
+                    return true;
+                }
+            }
             this.captureVideo(pendingRequests.createRequest(CAPTURE_VIDEO, options, callbackContext));
         }
         else {
@@ -297,6 +309,10 @@ public class Capture extends CordovaPlugin {
      * Sets up an intent to capture video.  Result handled by onActivityResult()
      */
     private void captureVideo(Request req) {
+        if (req.progressRing) {
+            captureRingVideo(req);
+            return;
+        }
         if(cameraPermissionInManifest && !PermissionHelper.hasPermission(this, Manifest.permission.CAMERA)) {
             PermissionHelper.requestPermission(this, req.requestCode, Manifest.permission.CAMERA);
         } else {
@@ -307,6 +323,36 @@ public class Capture extends CordovaPlugin {
                 intent.putExtra("android.intent.extra.videoQuality", req.quality);
             }
             this.cordova.startActivityForResult((CordovaPlugin) this, intent, req.requestCode);
+        }
+    }
+
+    private void captureRingVideo(Request req) {
+        if (!cameraPermissionInManifest) {
+            pendingRequests.resolveWithFailure(req, createErrorObject(CAPTURE_PERMISSION_DENIED,
+                    "Declare android.permission.CAMERA to use progressRing."));
+            return;
+        }
+
+        String camera = Manifest.permission.CAMERA;
+        String microphone = Manifest.permission.RECORD_AUDIO;
+        boolean needCamera = !PermissionHelper.hasPermission(this, camera);
+        boolean needMicrophone = !PermissionHelper.hasPermission(this, microphone);
+        if (needCamera || needMicrophone) {
+            String[] permissions = needCamera && needMicrophone
+                    ? new String[]{camera, microphone}
+                    : new String[]{needCamera ? camera : microphone};
+            PermissionHelper.requestPermissions(this, req.requestCode, permissions);
+            return;
+        }
+
+        Intent intent = new Intent(cordova.getActivity(), RingVideoActivity.class);
+        intent.putExtra(RingVideoActivity.DURATION_MS, req.duration * 1000);
+        intent.putExtra(RingVideoActivity.QUALITY, req.quality);
+        try {
+            cordova.startActivityForResult(this, intent, req.requestCode);
+        } catch (ActivityNotFoundException e) {
+            pendingRequests.resolveWithFailure(req, createErrorObject(CAPTURE_NOT_SUPPORTED,
+                    "RingVideoActivity is not registered."));
         }
     }
 
@@ -321,6 +367,14 @@ public class Capture extends CordovaPlugin {
      */
     public void onActivityResult(int requestCode, int resultCode, final Intent intent) {
         final Request req = pendingRequests.get(requestCode);
+        if (req == null) {
+            return;
+        }
+        if (req.action == CAPTURE_VIDEO && req.progressRing && resultCode == RingVideoActivity.RESULT_FAILED) {
+            pendingRequests.resolveWithFailure(req, createErrorObject(CAPTURE_INTERNAL_ERR,
+                    "Unable to record video."));
+            return;
+        }
 
         // Result received okay
         if (resultCode == Activity.RESULT_OK) {
@@ -399,6 +453,19 @@ public class Capture extends CordovaPlugin {
     }
 
     public void onVideoActivityResult(Request req, Intent intent) {
+        if (req.progressRing) {
+            // Keep the file URI inside the app. Never fall back to an unrelated Capture.avi.
+            String name = intent == null ? null : intent.getStringExtra(RingVideoActivity.FILE_NAME);
+            File movie = name == null ? null : new File(getTempDirectoryPath(), name);
+            if (movie == null || !movie.getName().equals(name) || !movie.isFile() || movie.length() == 0) {
+                pendingRequests.resolveWithFailure(req, createErrorObject(CAPTURE_NO_MEDIA_FILES,
+                        "No video was recorded."));
+                return;
+            }
+            req.results.put(createMediaFile(Uri.fromFile(movie)));
+            pendingRequests.resolveWithSuccess(req);
+            return;
+        }
         Uri data = null;
 
         if (intent != null){
@@ -562,7 +629,10 @@ public class Capture extends CordovaPlugin {
         Request req = pendingRequests.get(requestCode);
 
         if (req != null) {
-            boolean success = true;
+            boolean success = req.action != CAPTURE_VIDEO || !req.progressRing
+                    || (grantResults.length > 0
+                        && PermissionHelper.hasPermission(this, Manifest.permission.CAMERA)
+                        && PermissionHelper.hasPermission(this, Manifest.permission.RECORD_AUDIO));
             for(int r:grantResults) {
                 if (r == PackageManager.PERMISSION_DENIED) {
                     success = false;
