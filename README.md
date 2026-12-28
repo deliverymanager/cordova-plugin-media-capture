@@ -354,12 +354,35 @@ capturing a video clip, the `CaptureErrorCB` callback executes with a
 
 - __duration__: The maximum duration of a video clip, in seconds.
 
+- __progressRing__: Show a circular progress indicator around the native Record button on Android or iOS. The default is `false`. When enabled, use one clip (`limit` omitted or `1`) and a positive whole number of seconds for `duration` (up to 2147483). Invalid values return `CAPTURE_INVALID_ARGUMENT`. Other platforms return `CAPTURE_NOT_SUPPORTED` for this mode.
+
 ### Example
 
     // limit capture operation to 3 video clips
     var options = { limit: 3 };
 
     navigator.device.capture.captureVideo(captureSuccess, captureError, options);
+
+### Record a timed clip with a progress ring
+
+    navigator.device.capture.captureVideo(captureSuccess, captureError, {
+        duration: 5,
+        progressRing: true
+    });
+
+The preview stays idle until the user taps Record and recording starts. The ring fills while the native recorder enforces the duration limit. Tap the button again to finish early. Cancel discards the clip. Leaving the app while recording cancels the capture with `CAPTURE_NO_MEDIA_FILES`. A successful call returns the usual array containing one `MediaFile`. Copy the file to persistent storage if you need to keep it. The exact clip length depends on the recorder and encoder.
+
+On Android, this mode uses an in-app camera activity. Add the camera permission to your app's `config.xml` under the Android platform. The plugin already declares the microphone permission. The camera permission is not added to other apps by default.
+
+~~~xml
+<platform name="android">
+    <config-file target="AndroidManifest.xml" parent="/*" xmlns:android="http://schemas.android.com/apk/res/android">
+        <uses-permission android:name="android.permission.CAMERA" />
+    </config-file>
+</platform>
+~~~
+
+On iOS, set `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` in your app as described above. Both platforms require camera and microphone access. Denying either permission returns `CAPTURE_PERMISSION_DENIED`.
 
 ### iOS Quirks
 

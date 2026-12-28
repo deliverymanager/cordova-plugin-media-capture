@@ -21,6 +21,7 @@
 
 var exec = require('cordova/exec');
 var helpers = require('./helpers');
+var CaptureError = require('./CaptureError');
 
 /**
  * Launches a capture of different types.
@@ -76,6 +77,18 @@ Capture.prototype.captureImage = function (successCallback, errorCallback, optio
  * @param {CaptureVideoOptions} options
  */
 Capture.prototype.captureVideo = function (successCallback, errorCallback, options) {
+    if (options && options.progressRing === true) {
+        // Android's native duration limit is a signed 32-bit millisecond value.
+        var seconds = options.duration;
+        if (typeof seconds !== 'number' || seconds % 1 !== 0 || seconds < 1 ||
+                seconds > 2147483 || (options.limit !== undefined && options.limit !== 1)) {
+            return errorCallback(new CaptureError(CaptureError.CAPTURE_INVALID_ARGUMENT));
+        }
+        var platform = require('cordova').platformId;
+        if (platform !== 'android' && platform !== 'ios') {
+            return errorCallback(new CaptureError(CaptureError.CAPTURE_NOT_SUPPORTED));
+        }
+    }
     _capture('captureVideo', successCallback, errorCallback, options);
 };
 

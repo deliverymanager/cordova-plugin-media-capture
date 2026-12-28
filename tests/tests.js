@@ -74,6 +74,23 @@ exports.defineAutoTests = function () {
                 expect(options).toBeDefined();
                 expect(options.limit).toBeDefined();
                 expect(options.duration).toBeDefined();
+                expect(options.progressRing).toBe(false);
+            });
+
+            it('rejects invalid timed captures before opening the camera', function () {
+                var capture = navigator.device.capture;
+                var invalid = [
+                    {}, { duration: 0 }, { duration: -1 }, { duration: 0.5 },
+                    { duration: '5' }, { duration: 2147484 }, { duration: 5, limit: 2 }
+                ];
+                invalid.forEach(function (options) {
+                    options.progressRing = true;
+                    var code;
+                    capture.captureVideo(function () {}, function (error) {
+                        code = error.code;
+                    }, options);
+                    expect(code).toBe(CaptureError.CAPTURE_INVALID_ARGUMENT);
+                });
             });
         });
 
@@ -323,6 +340,8 @@ exports.defineManualTests = function (contentEl, createActionButton) {
         'Expected result: Record 10 second video. Status box will update with video file that you can play.' +
         '<p/> <div id="video_and_resolve"></div>' +
         'Expected result: Record 5 second video. Status box will show that URL was resolved and video will get added at the bottom of the status box for playback.' +
+        '<p/> <div id="video_ring"></div>' +
+        'Android and iOS: wait 6 seconds in preview. The ring should stay empty. Tap Record and let it stop at 5 seconds. Repeat with an early stop and then cancel a new preview.' +
         '<p/> <div id="prohibited_camera_video"></div>' +
         'Expected result (iOS only): camera picker and alert with message that camera access is prohibited are shown. The alert has 2 buttons: OK and Settings. By click on "OK" camera is hidden, by pressing Settings it shows privacy settings for the app' +
         '<p/> <div id="prohibited_camera_image"></div>' +
@@ -347,6 +366,13 @@ exports.defineManualTests = function (contentEl, createActionButton) {
     createActionButton('Capture 5 sec of video and resolve', function () {
         resolveVideo();
     }, 'video_and_resolve');
+
+    createActionButton('Record with a 5 second progress ring', function () {
+        clearStatus();
+        navigator.device.capture.captureVideo(captureVideoWin, captureVideoFail, {
+            duration: 5, progressRing: true
+        });
+    }, 'video_ring');
 
     createActionButton('Disable access to Camera and click to capture video', function () {
         getVideoPermissionError();

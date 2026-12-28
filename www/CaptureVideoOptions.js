@@ -29,6 +29,8 @@ var CaptureVideoOptions = function () {
     this.duration = 0;
     // Video quality parameter, 0 means low quality, suitable for MMS messages, and value 1 means high quality.
     this.quality = 1;
+    // Show progress around the native record button for one timed clip.
+    this.progressRing = false;
 };
 
 module.exports = CaptureVideoOptions;
